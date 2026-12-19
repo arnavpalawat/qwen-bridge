@@ -67,6 +67,30 @@ qb "fix the off-by-one in paginate" -f src/pager.py -r src/models.py --verify "p
 
 ---
 
+## Swarm mode (Claude Code + qb)
+
+`/qb-swarm` is a Claude Code skill. Claude plans and reviews the work, and Qwen makes the edits:
+
+```
+/qb-swarm find and fix error-handling gaps in src/
+/qb-swarm add type hints and docstrings to every public function in textkit/
+```
+
+1. **Plan.** Claude either audits the code for issues or breaks your request into many small tasks. Each task edits 1–2 files and has its own `--verify`. Tasks are grouped into waves, and no file is edited twice in one wave. Claude shows you the plan before running it.
+2. **Run.** `skills/qb-swarm/swarm.py` runs a wave of `qb` tasks, 4 at a time (the endpoint's limit), starting each one a few seconds apart.
+3. **Review.** Claude reads every `qb diff`. It accepts only runs that stay on task and pass verify, and drops the rest. Each failed task gets one sharper retry; after a second failure it goes on a list for you.
+4. **Finish.** Claude runs the full test suite and reports what was accepted, dropped and left for you. **It never commits.**
+
+Start from a clean working tree. Install the skill once:
+
+```bash
+ln -s "$PWD/skills/qb-swarm" ~/.claude/skills/qb-swarm
+```
+
+You can also run the runner by itself: `python3 skills/qb-swarm/swarm.py tasks.jsonl`. Its docstring describes the task format.
+
+---
+
 ## How it works
 
 ```
@@ -146,7 +170,7 @@ The URL and key go in `~/.zshenv` rather than `~/.zshrc`, because zsh loads `~/.
 
 ## Development
 ```bash
-.venv/bin/pytest -q        # 46 tests; the Qwen client is mocked
+.venv/bin/pytest -q        # 55 tests; the Qwen client and qb are mocked
 ```
 Code map:
 - **`bridge/cli.py`**: the `qb` front end.
