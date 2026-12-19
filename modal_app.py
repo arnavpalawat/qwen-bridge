@@ -32,7 +32,8 @@ PORT = 8000
 MAX_MODEL_LEN = 32768  # L40S: ~31 GB weights + ~12 GB KV cache
 
 # vLLM 0.34.0 reads compressed-tensors 0.17.x; llmcompressor 0.12.0.3 writes 0.17.1. Keep paired.
-serve_image = modal.Image.from_registry("vllm/vllm-openai:v0.34.0").entrypoint([])
+# Pip-installed rather than the vllm/vllm-openai registry image: Modal cannot detect that image's Python.
+serve_image = modal.Image.debian_slim(python_version="3.12").uv_pip_install("vllm==0.34.0")
 quant_image = modal.Image.debian_slim(python_version="3.12").pip_install("llmcompressor==0.12.0.3")
 
 hf_cache = modal.Volume.from_name("qwen-bridge-hf-cache", create_if_missing=True)
@@ -62,12 +63,25 @@ def quantize(force: bool = False):
         print(f"already converted: {MODEL_DIR} (pass --force to redo)")
         return
 
-    src = snapshot_download(
-        SOURCE_REPO,
-        revision=SOURCE_REVISION,
-        allow_patterns=["*.safetensors", "*.json", "*.txt", "*.jinja", "LICENSE"],  # no .py / Modelfile
-    )
-    hf_cache.commit()
+    import time
+
+    # HF drops long unauthenticated downloads; retry, resuming from files already in the cache.
+    for attempt in range(1, 9):
+        try:
+            src = snapshot_download(
+                SOURCE_REPO,
+                revision=SOURCE_REVISION,
+                allow_patterns=["*.safetensors", "*.json", "*.txt", "*.jinja", "LICENSE"],  # no .py / Modelfile
+                max_workers=4,
+            )
+            break
+        except Exception as e:  # network errors surface as several exception types
+            print(f"download attempt {attempt} failed: {type(e).__name__}: {e}")
+            if attempt == 8:
+                raise
+            time.sleep(min(30 * attempt, 180))
+        finally:
+            hf_cache.commit()  # persist finished files even if this attempt failed
 
     tmp = MODEL_DIR + ".partial"
     shutil.rmtree(tmp, ignore_errors=True)
