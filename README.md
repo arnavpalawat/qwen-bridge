@@ -89,6 +89,8 @@ qb "task"
 
 ## Setup (once)
 
+Requires **Python 3.11+**, git, and a Modal account.
+
 Run from this repo, in this order. Modal won't start any part of the app until the secret exists.
 
 ```bash
