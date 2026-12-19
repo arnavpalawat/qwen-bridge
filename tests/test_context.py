@@ -66,12 +66,16 @@ def test_filter_selection():
 def test_select_files_uses_schema():
     class Fake:
         def chat(self, messages, max_tokens, json_schema=None):
-            assert json_schema is not None and "TASK" in messages[-1]["content"]
+            assert json_schema is not None and "do it" in messages[-1]["content"]
             return '{"edit": ["a.py"], "read": []}'
     assert select_files(Fake(), "do it", "a.py", {"a.py"}) == (["a.py"], [])
 
 
 def test_prompt_order_is_cache_friendly():
+    from bridge.prompt import select_messages
     msgs = edit_messages("TASK!", "MAP", {"r.py": "R"}, {"e.py": "E"})
+    assert "MAP" in msgs[0]["content"]
     user = msgs[1]["content"]
-    assert user.index("MAP") < user.index("r.py") < user.index("e.py") < user.index("TASK!")
+    assert user.index("r.py") < user.index("e.py") < user.index("TASK!")
+    # selection and edit passes share an identical first message (cache prefix)
+    assert select_messages("other", "MAP")[0] == msgs[0]

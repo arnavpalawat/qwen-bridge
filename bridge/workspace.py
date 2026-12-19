@@ -22,6 +22,7 @@ from pathlib import Path
 from .guard import is_denied
 
 STATE_DIR = ".qwen-bridge"
+# Never staged: commit() adds only the paths Qwen wrote.
 SYMLINK_IF_IGNORED = (".venv", "venv", "node_modules", ".env", ".env.local", ".env.test", ".env.development")
 GIT_ID = ["-c", "user.name=qwen-bridge", "-c", "user.email=qwen-bridge@localhost", "-c", "commit.gpgsign=false"]
 
@@ -157,13 +158,10 @@ def create(start: Path, task: str) -> Run:
     return run
 
 
-def commit(run: Run, message: str) -> bool:
-    """Commit everything Qwen changed in the worktree. Returns False if nothing changed."""
-    git(run.wt, "add", "-A")
-    # Never commit the convenience symlinks, even if .gitignore only matches them as directories.
-    links = [n for n in SYMLINK_IF_IGNORED if (run.wt / n).is_symlink()]
-    if links:
-        git(run.wt, "reset", "-q", "--", *links, check=False)
+def commit(run: Run, message: str, paths: list[str]) -> bool:
+    """Commit exactly the files Qwen wrote (not test/build side effects). False if nothing changed."""
+    if paths:
+        git(run.wt, "add", "--", *sorted(set(paths)))
     if git(run.wt, "diff", "--cached", "--quiet", check=False).returncode == 0:
         return False
     git(run.wt, *GIT_ID, "commit", "-q", "--no-verify", "-m", message)

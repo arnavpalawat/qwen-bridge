@@ -1,11 +1,10 @@
 [project]
 name = "qwen-bridge"
 version = "0.1.0"
-description = "Offload scoped code edits to a self-hosted Qwen3-Coder on Modal, from Claude Code (MCP) or the terminal (qb)."
+description = "Offload scoped code edits to a self-hosted Qwen3-Coder on Modal from the terminal (qb)."
 requires-python = ">=3.11"
 dependencies = [
     "openai>=1.40",
-    "mcp>=1.10",
 ]
 
 [project.optional-dependencies]
@@ -13,7 +12,6 @@ dev = ["pytest>=8", "modal>=1.0"]
 
 [project.scripts]
 qb = "bridge.cli:main"
-qwen-bridge-mcp = "bridge.server:main"
 
 [build-system]
 requires = ["setuptools>=68"]

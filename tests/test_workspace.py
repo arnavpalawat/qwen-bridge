@@ -49,7 +49,7 @@ def test_commit_diff_accept_roundtrip(repo):
     run = ws.create(repo, "task")
     (run.wt / "a.py").write_text("x = 1\ny = 2\nz = 3\n")
     (run.wt / "new.py").write_text("n = 1\n")
-    assert ws.commit(run, "qwen edits")
+    assert ws.commit(run, "qwen edits", ["a.py", "new.py"])
     d = ws.diff(run)
     assert "+z = 3" in d and "new.py" in d
     assert ".venv" not in d and ".env" not in d and "untracked.py" not in d
@@ -65,7 +65,7 @@ def test_commit_diff_accept_roundtrip(repo):
 def test_accept_conflict_reported_not_forced(repo):
     run = ws.create(repo, "task")
     (run.wt / "a.py").write_text("x = 100\ny = 2\n")
-    ws.commit(run, "qwen edits")
+    ws.commit(run, "qwen edits", ["a.py"])
     (repo / "a.py").write_text("x = 999\ny = 2\n")  # user changed the same line meanwhile
     with pytest.raises(ws.WorkspaceError):
         ws.accept(run)
@@ -82,7 +82,9 @@ def test_drop_cleans_up(repo):
 
 def test_no_change_commit_returns_false(repo):
     run = ws.create(repo, "task")
-    assert ws.commit(run, "nothing") is False
+    assert ws.commit(run, "nothing", []) is False
+    (run.wt / "junk.pyc").write_text("x")  # side effect, not Qwen-written
+    assert ws.commit(run, "nothing", []) is False
 
 
 def test_rejects_inside_worktree_and_empty_repo(repo, tmp_path):

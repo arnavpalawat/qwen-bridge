@@ -51,6 +51,7 @@ def serve():
         "--max-model-len", str(MAX_MODEL_LEN),
         "--gpu-memory-utilization", "0.92",
         "--enable-prefix-caching",
+        "--enable-prompt-tokens-details",  # report cached prompt tokens in usage
         "--max-num-seqs", "4",
         "--uvicorn-log-level", "warning",
     ]
