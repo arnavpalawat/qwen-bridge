@@ -1,6 +1,6 @@
 # qwen-bridge (`qb`)
 
-Send a coding task from your terminal to a self-hosted **Qwen3-Coder-30B-A3B** on Modal. Edits land as a commit on a throwaway `qwen/<id>` branch. Your working tree is untouched until you `qb accept`.
+Send a coding task from your terminal to a self-hosted **abliterated Qwen3-Coder-30B-A3B** ([huihui-ai](https://huggingface.co/huihui-ai/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated), Apache-2.0, converted to FP8) on Modal. Edits land as a commit on a throwaway `qwen/<id>` branch. Your working tree is untouched until you `qb accept`.
 
 ```
 qb "add retry with backoff to fetch()" --verify "pytest -q tests/test_fetch.py"
@@ -36,6 +36,7 @@ Modal is only a stateless model endpoint. It never sees your repo, git, or crede
 # 1. Deploy the model (once)
 pip install modal && modal setup     # if not already authenticated
 modal secret create qwen-bridge QWEN_BRIDGE_KEY=$(python3 -c "import secrets;print(secrets.token_urlsafe(32))")
+modal run modal_app.py::quantize     # one-time BF16 -> FP8 conversion into a Modal volume (CPU job)
 modal deploy modal_app.py            # prints the endpoint URL
 
 # 2. Shell profile
@@ -57,6 +58,12 @@ python3 -m venv .venv && .venv/bin/pip install -e . && ln -s "$PWD/.venv/bin/qb"
 | `qb warm` | Ping the endpoint to absorb the cold start (about 1–3 min) before a real run |
 
 `ID` defaults to the latest run awaiting review, and unique prefixes work. The exit code is 0 for a clean success and 2 when there were changes with failures or verification failed.
+
+## Model
+- **Source:** `huihui-ai/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated`, pinned to a commit in `modal_app.py`. It's only published in BF16 (61 GB), which is too big for an L40S.
+- **One-time conversion:** `quantize` converts it with llm-compressor's model-free PTQ (`FP8_DYNAMIC`). It works shard by shard on CPU, without loading the model, and writes about 31 GB to the `qwen-bridge-models` volume. It's idempotent; pass `--force` to redo it.
+- **Kept in BF16:** the embeddings, `lm_head` and the MoE router gates. Norms are skipped automatically.
+- **Version pairing:** vLLM `0.34.0` reads `compressed-tensors` 0.17.x, and llm-compressor `0.12.0.3` writes 0.17.1. Upgrade them together.
 
 ## Cost and capacity
 - **GPU and model.** An L40S runs FP8 weights (~31 GB) with about 12 GB of KV cache. That gives a 32k context and one or two concurrent requests.
