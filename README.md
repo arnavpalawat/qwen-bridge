@@ -1,85 +1,158 @@
 # qwen-bridge (`qb`)
 
-Send a coding task from your terminal to a self-hosted **abliterated Qwen3-Coder-30B-A3B** ([huihui-ai](https://huggingface.co/huihui-ai/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated), Apache-2.0, converted to FP8) on Modal. Edits land as a commit on a throwaway `qwen/<id>` branch. Your working tree is untouched until you `qb accept`.
+Hand a coding task to your own **Qwen3-Coder-30B-A3B (abliterated, FP8)** running on Modal, straight from the terminal. Qwen's edits land on a throwaway `qwen/<id>` branch. **Your files don't change until you `qb accept`.**
 
 ```
-qb "add retry with backoff to fetch()" --verify "pytest -q tests/test_fetch.py"
+$ qb "add a slugify(s) function to textkit/text.py with tests" --verify "pytest -q"
 · selecting files…
-· edit: src/fetch.py | read: src/config.py
+· edit: textkit/text.py, tests/test_text.py
 · generating edits…
-· verifying: pytest -q tests/test_fetch.py
-qwen/20261219-153012-a1b2
-  src/fetch.py  +18/-4
+· verifying: pytest -q
+qwen/20261219-132824-5c70
+  tests/test_text.py  +12/-1
+  textkit/text.py  +21/-1
   verify: pass
-  qwen: 2 calls · in 9.8k (cached 4.1k) · out 0.6k · 7.9s
-next: qb diff 20261219-153012-a1b2 | qb accept … | qb drop …
+  qwen: 2 calls · in 0.6k (cached 0.0k) · out 0.4k · 5.9s
+next: qb diff 20261219-132824-5c70 | qb accept … | qb drop …
 ```
 
-## Pipeline
-1. **Snapshot.** Your dirty and untracked files are committed into a git worktree at `.qwen-bridge/wt/<id>` on branch `qwen/<id>`. Your tree and index are not touched. `.venv`, `node_modules` and `.env` are symlinked in so tests can run. They are never sent to Qwen or committed.
-2. **Pick files.**
-   - With `-f`, the bridge uses those files.
-   - Without it, Qwen reads a compact repo map (paths plus signatures) and returns the files it needs, as constrained JSON.
-3. **Generate.** Qwen returns SEARCH/REPLACE blocks for edits, or whole contents for new files.
-4. **Apply.**
-   - Each block must match exactly one place in the file. Matching is exact first, then whitespace-tolerant.
-   - A syntax gate checks `.py` and `.json` files before writing.
-   - Writes are atomic, and every path is checked against the root guard and the secret denylist.
-5. **Repair.** Blocks that didn't apply go back to Qwen once.
-6. **Verify.** If you pass `--verify`, the command runs in the worktree with no shell. On failure, the output tail goes back to Qwen for one fix round.
-7. **Commit.** Only the files Qwen wrote are committed, never test or build side effects.
+---
 
-Modal is only a stateless model endpoint. It never sees your repo, git, or credentials, just the file text in each prompt.
+## Daily use
 
-## Setup
+Run these from inside any git repo that has at least one commit.
+
 ```bash
-# 1. Deploy the model (once)
-pip install modal && modal setup     # if not already authenticated
-modal secret create qwen-bridge QWEN_BRIDGE_KEY=$(python3 -c "import secrets;print(secrets.token_urlsafe(32))")
-modal run modal_app.py::quantize     # one-time BF16 -> FP8 conversion into a Modal volume (CPU job)
-modal deploy modal_app.py            # prints the endpoint URL
-
-# 2. Shell profile
-export QWEN_BRIDGE_URL="https://<workspace>--qwen-bridge-serve.modal.run/v1"
-export QWEN_BRIDGE_KEY="<same key as the secret>"
-
-# 3. Install qb (or: uv tool install -e .)
-python3 -m venv .venv && .venv/bin/pip install -e . && ln -s "$PWD/.venv/bin/qb" ~/.local/bin/qb
+qb warm                      # wake the GPU first if it's been idle (~2.5 min cold start)
+qb "your task"               # Qwen picks the files, edits them, commits to qwen/<id>
+qb diff                      # 1. READ what it changed
+qb accept                    # 2a. apply it to your files…
+qb drop                      # 2b. …or throw it away
+git diff && pytest && git commit   # 3. then check and commit as usual
 ```
 
-## Commands
-| command | what it does |
+> **Always read `qb diff` before `qb accept`.** Qwen sometimes changes or deletes lines you didn't ask about, including your uncommitted edits.
+
+### Options
+| | |
 |---|---|
-| `qb "task" [-f FILE]… [-r FILE]… [--verify CMD] [--debug]` | Run a task. `-f` marks a file editable and `-r` adds read-only context; without `-f`, Qwen picks the files. |
-| `qb diff [ID] [--stat]` | Show Qwen's change, i.e. the diff from the snapshot to the Qwen commit |
-| `qb accept [ID]` | Apply the change to your working tree. Tries a plain apply first, then a 3-way merge (which stages). Conflicts are reported, never forced. |
-| `qb drop [ID]` | Delete the worktree and branch |
-| `qb list` | List runs and their status |
-| `qb warm` | Ping the endpoint to absorb the cold start (about 1–3 min) before a real run |
+| `-f FILE` | A file Qwen may edit (repeatable). Faster and more reliable than letting it choose. |
+| `-r FILE` | A file Qwen can read but not change (repeatable). |
+| `--verify "CMD"` | Run your tests on Qwen's version. If they fail, Qwen gets one attempt to fix them. |
+| `--debug` | Save the exact prompts sent to `.qwen-bridge/runs/<id>.payload.jsonl` |
 
-`ID` defaults to the latest run awaiting review, and unique prefixes work. The exit code is 0 for a clean success and 2 when there were changes with failures or verification failed.
+```bash
+qb "fix the off-by-one in paginate" -f src/pager.py -r src/models.py --verify "pytest -q tests/test_pager.py"
+```
 
-## Model
-- **Source:** `huihui-ai/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated`, pinned to a commit in `modal_app.py`. It's only published in BF16 (61 GB), which is too big for an L40S.
-- **One-time conversion:** `quantize` converts it with llm-compressor's model-free PTQ (`FP8_DYNAMIC`). It works shard by shard on CPU, without loading the model, and writes about 31 GB to the `qwen-bridge-models` volume. It's idempotent; pass `--force` to redo it.
-- **Kept in BF16:** the embeddings, `lm_head` and the MoE router gates. Norms are skipped automatically.
-- **Version pairing:** vLLM `0.34.0` reads `compressed-tensors` 0.17.x, and llm-compressor `0.12.0.3` writes 0.17.1. Upgrade them together.
+### Other commands
+| | |
+|---|---|
+| `qb list` | All runs and their status |
+| `qb diff --stat` | Just the list of changed files |
+| `qb diff ID`, `qb accept ID`, `qb drop ID` | Act on a specific run instead of the latest; an ID prefix works |
 
-## Cost and capacity
-- **GPU and model.** An L40S runs FP8 weights (~31 GB) with about 12 GB of KV cache. That gives a 32k context and one or two concurrent requests.
-- **Scale-to-zero.** The server shuts down after 2 minutes idle and costs nothing while it's off.
-- **Fewer tokens.** Thinking is off, so no tokens go to reasoning, and edits come back as diffs rather than whole files.
-- **Prefix caching.** Every request starts with the same system message plus repo map, so vLLM caches it across passes and repeat runs. `qwen: … cached` shows the hit rate.
+### Reading the summary
+| you see | meaning | what to do |
+|---|---|---|
+| `verify: pass` and no `FAILED` | Clean run (exit code 0) | `qb diff`, then `qb accept` |
+| `FAILED …` | Some edits couldn't be applied, even after one retry (exit code 2) | Check `qb diff` and keep what's useful, or `qb drop` and retry with `-f` or a more specific task |
+| `verify: fail` | Tests still fail after Qwen's fix attempt (exit code 2) | Drop it, or accept and finish the fix yourself |
+| `no changes (cleaned up)` | Qwen produced nothing usable | Rephrase the task or point it at the file with `-f` |
+
+### Tips
+- **One focused change per run.** Split big refactors into steps.
+- **Run tasks back to back.** The GPU turns off after 2 idle minutes, and waking it takes about 2.5 minutes.
+- **Undo an accept:** `git checkout -- <file>`, as long as you hadn't edited that file before the run.
+
+---
+
+## How it works
+
+```
+qb "task"
+ 1 Snapshot   your dirty + untracked files → git worktree .qwen-bridge/wt/<id> on branch qwen/<id>
+ 2 Pick files -f given? use them : Qwen reads a repo outline (paths + signatures) and picks
+ 3 Generate   Qwen returns small SEARCH/REPLACE edits (whole contents only for new files)
+ 4 Apply      each edit must match exactly one spot · .py/.json syntax check · atomic writes
+ 5 Repair     edits that didn't apply go back to Qwen once
+ 6 Verify     --verify runs in the worktree; on failure, the output goes back to Qwen once
+ 7 Commit     only files Qwen wrote → qwen/<id>  (test/build artifacts never included)
+```
+
+- **Your working tree and index are never touched before `qb accept`.** Accept applies only Qwen's diff. Conflicts are reported, never forced.
+- **Secrets are never sent or written.** That covers `.env*`, keys and certificates, `*secret*`, `*credential*`, `*password*`, `*api_key*`, `.npmrc`, `.pypirc`, `.netrc`, DB files, and the `.git` and `.ssh` directories. Every other file Qwen reads is sent to your Modal endpoint.
+- **Modal only runs the model.** It never sees your repo, git, or credentials, just the text of each prompt.
+- **Local test state.** `.venv`, `node_modules` and `.env` are symlinked into the worktree so `--verify` can run. They're never committed.
+
+---
+
+## Setup (once)
+
+Run from this repo, in this order. Modal won't start any part of the app until the secret exists.
+
+```bash
+# 0. Install
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+ln -sf "$PWD/.venv/bin/qb" /usr/local/bin/qb          # any directory on your PATH works
+
+# 1. Log into Modal (opens a browser). Keep it on ONE line.
+.venv/bin/python -m modal token new --profile <name>
+
+# 2. Endpoint key: creates the Modal secret and saves it to ~/.zshenv without printing it
+zsh scripts/make-key.sh
+
+# 3. One-time model conversion, BF16 (61 GB) -> FP8 (31 GB); about 30-40 min, CPU only
+.venv/bin/python -m modal run modal_app.py::quantize
+
+# 4. Deploy; this prints the endpoint URL
+.venv/bin/python -m modal deploy modal_app.py
+echo 'export QWEN_BRIDGE_URL="https://<workspace>--qwen-bridge-serve.us-east.modal.run/v1"' >> ~/.zshenv
+
+# 5. Open a new terminal, then:
+qb warm        # should print: models: qwen-coder
+```
+
+The URL and key go in `~/.zshenv` rather than `~/.zshrc`, because zsh loads `~/.zshenv` for every shell, including non-interactive ones.
+
+---
+
+## Model and cost
+
+- **Weights:** `huihui-ai/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated` (Apache-2.0), pinned to a commit in `modal_app.py`.
+- **Conversion:** `quantize` converts the weights once with llm-compressor's model-free PTQ (`FP8_DYNAMIC`), shard by shard on CPU. The embeddings, `lm_head` and MoE router gates stay in BF16. The job is idempotent; pass `--force` to redo it. Downloads retry and resume from what's already cached.
+- **Serving:** vLLM `0.34.0` on one **L40S**: 32k context, prefix caching, scale-to-zero after 2 minutes idle. It costs about $2/hr while warm and nothing while off.
+- **Version pairing:** vLLM `0.34.0` reads `compressed-tensors` 0.17.x and llm-compressor `0.12.0.3` writes 0.17.1. Upgrade them together.
+- **Access:** the endpoint requires `QWEN_BRIDGE_KEY`; requests without it get `401`.
 
 ## Limits
-- **Model quality.** A 30B-A3B model is good at well-scoped edits and weaker at cross-cutting refactors.
-- **Syntax gate coverage.** Only `.py` and `.json` are checked. Other languages rely on `--verify`.
-- **`--verify` trust.** It runs whatever command you give it, as you.
-- **Worktree tests.** Tests that need local state beyond `.venv`, `node_modules` and `.env*` may fail inside the worktree.
-- **Denylist.** These are never read or written: `.env*`, keys and certificates, `*secret*`, `*credential*`, `*password*`, `*api_key*`, `.npmrc`, `.pypirc`, `.netrc`, DB files, and `.git` and `.ssh` directories.
+- **Model size:** a 30B-A3B model is good at well-scoped edits and weaker at large cross-file refactors.
+- **Syntax gate:** only `.py` and `.json` are checked. Other languages rely on `--verify`.
+- **`--verify` trust:** it runs the command you give it, as you.
+- **Worktree state:** tests that need local state beyond `.venv`, `node_modules` and `.env*` may fail inside the worktree.
+
+## Troubleshooting
+| problem | fix |
+|---|---|
+| `qb: command not found` | Run the `ln -sf … /usr/local/bin/qb` from setup, then open a new terminal. |
+| `set QWEN_BRIDGE_URL … and QWEN_BRIDGE_KEY` | The variables aren't loaded. Check `~/.zshenv` and open a new terminal. |
+| `not inside a git repository` / `no commits yet` | Run from inside a repo with at least one commit. |
+| First call times out | It was a cold start. Run `qb warm` and try again. |
+| `401` | The key in `~/.zshenv` doesn't match the Modal secret. Re-run `scripts/make-key.sh` after removing the old line. |
+| `Secret 'qwen-bridge' not found` | Do setup step 2 on the active Modal profile (`modal profile current`). |
+| Long commands break when pasted | Keep each command on one line, or use the scripts. |
 
 ## Development
 ```bash
-.venv/bin/pip install -e '.[dev]' && .venv/bin/pytest -q
+.venv/bin/pytest -q        # 46 tests; the Qwen client is mocked
 ```
-Debug the outgoing payload with `qb … --debug`, which writes `.qwen-bridge/runs/<id>.payload.jsonl`.
+Code map:
+- **`bridge/cli.py`**: the `qb` front end.
+- **`core.py`**: the pipeline.
+- **`workspace.py`**: git snapshot, worktree, accept and drop.
+- **`guard.py`**: path safety and the secret denylist.
+- **`parse.py` / `apply.py`**: the edit format and applying edits.
+- **`context.py` / `repomap.py` / `selection.py`**: what Qwen gets to see.
+- **`prompt.py`**: prompt layout, ordered for vLLM's prefix cache.
+- **`client.py`**: the vLLM client.
+- **`modal_app.py`**: conversion and serving.
